@@ -8,37 +8,9 @@ import { DashboardLayout } from '@/components/dashboard-layout-new';
 import { VideoPlayer } from '@/components/video-player';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
-
-// Helper to construct full video URL from backend path
-const getVideoUrl = (videoPath: string | null | undefined): string | undefined => {
-  if (!videoPath) return undefined;
-  // If it's already a full URL, return as-is
-  if (videoPath.startsWith('http://') || videoPath.startsWith('https://')) {
-    return videoPath;
-  }
-  // Otherwise, prepend the backend base URL (remove /api suffix)
-  const baseUrl = API_BASE_URL.replace(/\/api$/, '');
-  return `${baseUrl}${videoPath}`;
-};
-
-// Helper to construct full subtitle URL from backend path
-const getSubtitleUrl = (subtitlePath: string | null | undefined): string | undefined => {
-  if (!subtitlePath) return undefined;
-  // If it's already a full URL, return as-is
-  if (subtitlePath.startsWith('http://') || subtitlePath.startsWith('https://')) {
-    return subtitlePath;
-  }
-  // Otherwise, prepend the backend base URL (remove /api suffix)
-  const baseUrl = API_BASE_URL.replace(/\/api$/, '');
-  const fullUrl = `${baseUrl}${subtitlePath}`;
-  console.log('Constructed subtitle URL:', fullUrl, 'from path:', subtitlePath);
-  return fullUrl;
-};
 import { Badge } from '@/components/ui/badge';
 import { KeyboardShortcutsHelp } from '@/components/keyboard-shortcuts-help';
-import { coursesAPI, progressAPI } from '@/lib/api';
+import { getServerOrigin, coursesAPI, progressAPI } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { EnrollCourseDialog } from '@/components/dialogs/enroll-course-dialog';
 import {
@@ -50,9 +22,29 @@ import {
   Loader2,
   AlertCircle,
   BookOpen,
-  ArrowLeft
+  ArrowLeft,
 } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+
+// Helper to construct full video URL from backend path
+const getVideoUrl = (videoPath: string | null | undefined): string | undefined => {
+  if (!videoPath) return undefined;
+  if (videoPath.startsWith('http://') || videoPath.startsWith('https://')) {
+    return videoPath;
+  }
+  const baseUrl = getServerOrigin();
+  return `${baseUrl}${videoPath}`;
+};
+
+// Helper to construct full subtitle URL from backend path
+const getSubtitleUrl = (subtitlePath: string | null | undefined): string | undefined => {
+  if (!subtitlePath) return undefined;
+  if (subtitlePath.startsWith('http://') || subtitlePath.startsWith('https://')) {
+    return subtitlePath;
+  }
+  const baseUrl = getServerOrigin();
+  return `${baseUrl}${subtitlePath}`;
+};
 
 export default function CourseDetailPage({ params: paramsPromise }: { params: Promise<{ id: string }> }) {
   const params = React.use(paramsPromise);

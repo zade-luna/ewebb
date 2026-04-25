@@ -19,15 +19,43 @@ const hpp = require('hpp');
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' }, // Allow serving uploaded files cross-origin
 }));
+const FRONTEND_URL_RAW = process.env.FRONTEND_URL || 'http://localhost:3000';
+const ALLOWED_ORIGINS = FRONTEND_URL_RAW.split(',').map((s) => s.trim()).filter(Boolean);
+
+function isDevLocalOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  try {
+    const u = new URL(origin);
+    return (
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1') &&
+      (u.protocol === 'http:' || u.protocol === 'https:')
+    );
+  } catch {
+    return false;
+  }
+}
+
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'http://localhost:3000',
+  origin(origin, callback) {
+    if (!origin) {
+      return callback(null, true);
+    }
+    if (ALLOWED_ORIGINS.includes(origin)) {
+      return callback(null, true);
+    }
+    if (process.env.NODE_ENV !== 'production' && isDevLocalOrigin(origin)) {
+      return callback(null, true);
+    }
+    logger.warn('CORS blocked origin', { origin });
+    return callback(null, false);
+  },
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
 }));
 app.use(cookieParser());
-app.use(express.json({ limit: '10kb' })); // Body limit
-app.use(express.urlencoded({ extended: true, limit: '10kb' }));
+app.use(express.json({ limit: '50mb' })); // Body limit
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(hpp()); // HTTP Parameter Pollution protection
 app.use(compression()); // Gzip compression for all responses
 

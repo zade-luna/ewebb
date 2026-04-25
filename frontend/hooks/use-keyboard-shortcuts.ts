@@ -156,7 +156,7 @@ Alt+A - Accessibility`,
     admin: `Alt+U - Users
 Alt+C - Courses
 Alt+F - Feedback
-Alt+S - System`,
+Alt+S - System`
   };
 
   return common + '\n' + (roleSpecific[role] || '');

@@ -15,10 +15,19 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Generate JWT token
+// Generate JWT token (role normalized for consistent roleCheck / middleware)
 const generateToken = (user) => {
+  if (!process.env.JWT_SECRET) {
+    const err = new Error('JWT_SECRET is not configured');
+    err.code = 'E_JWT_CONFIG';
+    throw err;
+  }
+  const role =
+    user.role != null && String(user.role).trim()
+      ? String(user.role).toLowerCase().trim()
+      : user.role;
   return jwt.sign(
-    { id: user.id, email: user.email, role: user.role },
+    { id: user.id, email: user.email, role },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
@@ -72,6 +81,9 @@ router.post('/login', loginLimiter, [
     res.json({ user, token });
   } catch (error) {
     console.error('Unified login error:', error);
+    if (error && error.code === 'E_JWT_CONFIG') {
+      return res.status(500).json({ error: 'Server misconfiguration: JWT_SECRET is not set' });
+    }
     res.status(500).json({ error: 'Login failed' });
   }
 });
@@ -167,6 +179,9 @@ router.post('/signup', [
     res.status(201).json(responseData);
   } catch (error) {
     console.error('Unified signup error:', error);
+    if (error && error.code === 'E_JWT_CONFIG') {
+      return res.status(500).json({ error: 'Server misconfiguration: JWT_SECRET is not set' });
+    }
     res.status(500).json({ error: 'Registration failed' });
   }
 });

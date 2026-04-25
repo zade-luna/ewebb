@@ -2,9 +2,9 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { getStoredUser, storeAuth, clearAuth } from './api';
+import { getStoredUser, storeAuth, clearAuth, API_BASE_URL } from './api';
 
-interface User {
+export interface User {
   id: number;
   email: string;
   role: 'student' | 'teacher' | 'admin';
@@ -45,7 +45,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     try {
-      await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api'}/auth/logout`, {
+      await fetch(`${API_BASE_URL}/auth/logout`, {
         method: 'POST',
         credentials: 'include',
       });

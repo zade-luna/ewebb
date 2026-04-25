@@ -1,11 +1,49 @@
 // API client for backend communication
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+const IS_DEV = process.env.NODE_ENV === 'development';
 
-// Get token from localStorage
+/**
+ * Normalizes NEXT_PUBLIC_API_URL so fetch URLs always use the /api prefix.
+ * Examples: http://localhost:5000 → http://localhost:5000/api
+ */
+export function normalizeApiBaseUrl(raw: string): string {
+  const trimmed = String(raw).trim().replace(/\/+$/, '');
+  if (!trimmed) return 'http://localhost:5000/api';
+  if (/\/api$/i.test(trimmed)) return trimmed;
+  return `${trimmed}/api`;
+}
+
+export const API_BASE_URL = normalizeApiBaseUrl(
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api'
+);
+
+/** Backend origin without /api (video uploads, static files). */
+export function getServerOrigin(): string {
+  return API_BASE_URL.replace(/\/api$/i, '');
+}
+
+function buildQuery(params?: Record<string, string | number | boolean | undefined | null>): string {
+  if (!params) return '';
+  const sp = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    sp.set(key, String(value));
+  }
+  const q = sp.toString();
+  return q ? `?${q}` : '';
+}
+
+// Get token from localStorage (Bearer value only; trimmed)
 const getToken = (): string | null => {
   if (typeof window !== 'undefined') {
-    return localStorage.getItem('token');
+    const raw = localStorage.getItem('token');
+    if (raw == null) return null;
+    const t = raw.trim();
+    if (!t) return null;
+    if (t.toLowerCase().startsWith('bearer ')) {
+      return t.slice(7).trim() || null;
+    }
+    return t;
   }
   return null;
 };
@@ -14,7 +52,12 @@ const getToken = (): string | null => {
 export const getStoredUser = () => {
   if (typeof window !== 'undefined') {
     const userStr = localStorage.getItem('user');
-    return userStr ? JSON.parse(userStr) : null;
+    if (!userStr) return null;
+    try {
+      return JSON.parse(userStr);
+    } catch {
+      return null;
+    }
   }
   return null;
 };
@@ -22,7 +65,12 @@ export const getStoredUser = () => {
 // Store auth data
 export const storeAuth = (token: string, user: any) => {
   if (typeof window !== 'undefined') {
-    localStorage.setItem('token', token);
+    const clean = typeof token === 'string' ? token.trim() : '';
+    if (clean) {
+      localStorage.setItem('token', clean);
+    } else {
+      localStorage.removeItem('token');
+    }
     localStorage.setItem('user', JSON.stringify(user));
   }
 };
@@ -35,9 +83,79 @@ export const clearAuth = () => {
   }
 };
 
+function parseApiErrorBody(data: unknown, response: Response, rawText: string): string {
+  if (data === null && rawText.trim()) {
+    const t = rawText.trim();
+    if (t.startsWith('<')) {
+      return `Server returned HTML (HTTP ${response.status}). Check NEXT_PUBLIC_API_URL — the API base may be wrong or the server returned an error page.`;
+    }
+    return t.length > 300 ? `${t.slice(0, 297)}…` : t;
+  }
+
+  if (!data || typeof data !== 'object') {
+    if (response.status === 404) {
+      return 'API endpoint not found. Ensure the backend is running on the same port as NEXT_PUBLIC_API_URL (default http://localhost:5000 — URL is normalized to append /api).';
+    }
+    return `Request failed (HTTP ${response.status})`;
+  }
+
+  const d = data as Record<string, unknown>;
+  if (typeof d.error === 'string' && d.error.length) return d.error;
+  if (typeof d.message === 'string' && d.message.length) return d.message;
+
+  const nested = d.message;
+  if (nested && typeof nested === 'object') {
+    const m = nested as Record<string, unknown>;
+    if (typeof m.error === 'string' && m.error.length) return m.error;
+  }
+
+  const arr = d.errors;
+  if (Array.isArray(arr) && arr.length > 0) {
+    const first = arr[0];
+    if (typeof first === 'string') return first;
+    if (first && typeof first === 'object') {
+      const e = first as Record<string, unknown>;
+      if (typeof e.msg === 'string') return e.msg;
+      if (typeof e.message === 'string') return e.message;
+    }
+  }
+
+  if (response.status === 404) {
+    return 'API endpoint not found. Check that NEXT_PUBLIC_API_URL matches your backend (e.g. http://localhost:5000).';
+  }
+
+  return `Request failed (HTTP ${response.status})`;
+}
+
+async function readResponseBody(response: Response): Promise<{ data: unknown; rawText: string }> {
+  const rawText = await response.text();
+  if (!rawText.trim()) {
+    return { data: {}, rawText };
+  }
+  try {
+    return { data: JSON.parse(rawText) as unknown, rawText };
+  } catch {
+    return { data: null, rawText };
+  }
+}
+
+function assertAuthPayload(data: unknown): asserts data is { token: string; user: Record<string, unknown> } {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Invalid response from server.');
+  }
+  const d = data as Record<string, unknown>;
+  if (typeof d.token !== 'string' || !d.token) {
+    throw new Error('Invalid response: missing authentication token.');
+  }
+  if (!d.user || typeof d.user !== 'object') {
+    throw new Error('Invalid response: missing user data.');
+  }
+}
+
 // API request helper
 async function apiRequest(endpoint: string, options: RequestInit = {}) {
   const token = getToken();
+  const url = `${API_BASE_URL}${endpoint}`;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -46,26 +164,75 @@ async function apiRequest(endpoint: string, options: RequestInit = {}) {
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  } else if (IS_DEV) {
+    console.debug('[apiRequest] No token in localStorage for request', { endpoint });
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-    credentials: 'include', // send cookies
-  });
+  let response: Response;
 
-  const data = await response.json();
+  try {
+    response = await fetch(url, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+  } catch (err) {
+    if (IS_DEV) {
+      console.debug('[apiRequest] Network / fetch failure', { url, endpoint, err });
+    }
+    const msg =
+      err instanceof Error ? err.message : String(err);
+    if (
+      err instanceof TypeError &&
+      (msg === 'Failed to fetch' || msg.includes('NetworkError') || msg.includes('fetch'))
+    ) {
+      throw new Error(
+        'Cannot reach the API. Is the backend running? Check NEXT_PUBLIC_API_URL (e.g. http://localhost:5000).'
+      );
+    }
+    throw err instanceof Error ? err : new Error('Network request failed');
+  }
+
+  const { data, rawText } = await readResponseBody(response);
 
   if (!response.ok) {
-    // If account is pending approval, clear auth and redirect
-    if (response.status === 403 && data.error && data.error.toLowerCase().includes('pending')) {
-      clearAuth();
-      if (typeof window !== 'undefined') {
-        window.location.href = '/auth/pending';
-      }
-      return;
+    const errMsg = parseApiErrorBody(data, response, rawText);
+    if (IS_DEV) {
+      console.debug('[apiRequest] Error response', {
+        endpoint,
+        url,
+        status: response.status,
+        message: errMsg,
+        hadAuthHeader: !!token,
+      });
     }
-    throw new Error(data.error || 'Request failed');
+
+    if (response.status === 401) {
+      clearAuth();
+      throw new Error(
+        errMsg.includes('token') || errMsg.includes('Access token')
+          ? errMsg
+          : 'Session expired or not signed in. Please log in again.'
+      );
+    }
+
+    if (
+      response.status === 403 &&
+      errMsg.toLowerCase().includes('pending')
+    ) {
+      clearAuth();
+      throw new Error('Your account is pending approval');
+    }
+
+    if (response.status === 403) {
+      throw new Error(
+        errMsg.toLowerCase().includes('permission') || errMsg.toLowerCase().includes('access denied')
+          ? `${errMsg} If you are logged in as the correct role, try logging out and back in.`
+          : errMsg
+      );
+    }
+
+    throw new Error(errMsg);
   }
 
   return data;
@@ -74,31 +241,77 @@ async function apiRequest(endpoint: string, options: RequestInit = {}) {
 // Multipart form data request helper (for file uploads)
 async function apiRequestFormData(endpoint: string, formData: FormData, method = 'POST') {
   const token = getToken();
+  const url = `${API_BASE_URL}${endpoint}`;
 
   const headers: Record<string, string> = {};
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  } else if (IS_DEV) {
+    console.debug('[apiRequestFormData] No token in localStorage', { endpoint });
   }
-  // Do NOT set Content-Type — browser sets it automatically with boundary for multipart
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    method,
-    headers,
-    body: formData,
-    credentials: 'include', // send cookies
-  });
+  let response: Response;
 
-  const data = await response.json();
+  try {
+    response = await fetch(url, {
+      method,
+      headers,
+      body: formData,
+      credentials: 'include',
+    });
+  } catch (err) {
+    if (IS_DEV) {
+      console.debug('[apiRequestFormData] Network failure', { url, err });
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof TypeError && (msg === 'Failed to fetch' || msg.includes('fetch'))) {
+      throw new Error(
+        'Cannot reach the API. Is the backend running? Check NEXT_PUBLIC_API_URL.'
+      );
+    }
+    throw err instanceof Error ? err : new Error('Network request failed');
+  }
+
+  const { data, rawText } = await readResponseBody(response);
 
   if (!response.ok) {
-    if (response.status === 403 && data.error && data.error.toLowerCase().includes('pending')) {
-      clearAuth();
-      if (typeof window !== 'undefined') {
-        window.location.href = '/auth/pending';
-      }
-      return;
+    const errMsg = parseApiErrorBody(data, response, rawText);
+    if (IS_DEV) {
+      console.debug('[apiRequestFormData] Error', {
+        endpoint,
+        url,
+        status: response.status,
+        message: errMsg,
+        hadAuthHeader: !!token,
+      });
     }
-    throw new Error(data.error || 'Request failed');
+
+    if (response.status === 401) {
+      clearAuth();
+      throw new Error(
+        errMsg.includes('token') || errMsg.includes('Access token')
+          ? errMsg
+          : 'Session expired or not signed in. Please log in again.'
+      );
+    }
+
+    if (
+      response.status === 403 &&
+      errMsg.toLowerCase().includes('pending')
+    ) {
+      clearAuth();
+      throw new Error('Your account is pending approval');
+    }
+
+    if (response.status === 403) {
+      throw new Error(
+        errMsg.toLowerCase().includes('permission') || errMsg.toLowerCase().includes('access denied')
+          ? `${errMsg} If you are logged in as the correct role, try logging out and back in.`
+          : errMsg
+      );
+    }
+
+    throw new Error(errMsg);
   }
 
   return data;
@@ -106,17 +319,23 @@ async function apiRequestFormData(endpoint: string, formData: FormData, method =
 
 // Auth API
 export const authAPI = {
-  login: (email: string, password: string) =>
-    apiRequest('/auth/login', {
+  login: async (email: string, password: string) => {
+    const data = await apiRequest('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
-    }),
+    });
+    assertAuthPayload(data);
+    return data;
+  },
 
-  signup: (data: any) =>
-    apiRequest('/auth/signup', {
+  signup: async (data: Record<string, unknown>) => {
+    const res = await apiRequest('/auth/signup', {
       method: 'POST',
       body: JSON.stringify(data),
-    }),
+    });
+    assertAuthPayload(res);
+    return res;
+  },
 
   // Deprecated: Use login() instead
   loginStudent: (email: string, password: string) =>
@@ -137,36 +356,41 @@ export const authAPI = {
       body: JSON.stringify({ email, password }),
     }),
 
-  signupStudent: (data: {
+  signupStudent: async (data: {
     email: string;
     password: string;
     fullName: string;
     schoolId: string;
     disabilityType: string;
-  }) =>
-    apiRequest('/auth/signup/student', {
+  }) => {
+    const res = await apiRequest('/auth/signup', {
       method: 'POST',
-      body: JSON.stringify(data),
-    }),
+      body: JSON.stringify({ ...data, role: 'student' }),
+    });
+    assertAuthPayload(res);
+    return res;
+  },
 
-  signupTeacher: (data: {
+  signupTeacher: async (data: {
     email: string;
     password: string;
     fullName: string;
     department: string;
     bio?: string;
-  }) =>
-    apiRequest('/auth/signup/teacher', {
+  }) => {
+    const res = await apiRequest('/auth/signup', {
       method: 'POST',
-      body: JSON.stringify(data),
-    }),
+      body: JSON.stringify({ ...data, role: 'teacher' }),
+    });
+    assertAuthPayload(res);
+    return res;
+  },
 };
 
 // Users API
 export const usersAPI = {
   getAll: (params?: { role?: string; search?: string; page?: number; limit?: number }) => {
-    const query = new URLSearchParams(params as any).toString();
-    return apiRequest(`/users${query ? `?${query}` : ''}`);
+    return apiRequest(`/users${buildQuery(params as Record<string, string | number | boolean | undefined | null>)}`);
   },
 
   getById: (id: number) => apiRequest(`/users/${id}`),
@@ -199,8 +423,7 @@ export const coursesAPI = {
     page?: number;
     limit?: number;
   }) => {
-    const query = new URLSearchParams(params as any).toString();
-    return apiRequest(`/courses${query ? `?${query}` : ''}`);
+    return apiRequest(`/courses${buildQuery(params as Record<string, string | number | boolean | undefined | null>)}`);
   },
 
   getById: (id: number) => apiRequest(`/courses/${id}`),
@@ -379,8 +602,7 @@ export const quizzesAPI = {
 // Feedback API
 export const feedbackAPI = {
   getAll: (params?: { status?: string; category?: string; priority?: string }) => {
-    const query = new URLSearchParams(params as any).toString();
-    return apiRequest(`/feedback${query ? `?${query}` : ''}`);
+    return apiRequest(`/feedback${buildQuery(params as Record<string, string | number | boolean | undefined | null>)}`);
   },
 
   getTeacherAccessibility: () => apiRequest('/feedback/teacher/accessibility'),
@@ -418,15 +640,13 @@ export const auditAPI = {
     limit?: number;
     page?: number;
   }) => {
-    const query = new URLSearchParams(params as any).toString();
-    return apiRequest(`/audit${query ? `?${query}` : ''}`);
+    return apiRequest(`/audit${buildQuery(params as Record<string, string | number | boolean | undefined | null>)}`);
   },
 
   getById: (id: number) => apiRequest(`/audit/${id}`),
 
   getStats: (params?: { startDate?: string; endDate?: string }) => {
-    const query = new URLSearchParams(params as any).toString();
-    return apiRequest(`/audit/stats/summary${query ? `?${query}` : ''}`);
+    return apiRequest(`/audit/stats/summary${buildQuery(params as Record<string, string | number | boolean | undefined | null>)}`);
   },
 };
 

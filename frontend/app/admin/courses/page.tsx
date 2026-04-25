@@ -214,7 +214,7 @@ export default function AdminCoursesPage() {
 
               {/* Category Filter */}
               <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                <SelectTrigger className="w-[180px]" aria-label="Filter by category">
+                <SelectTrigger className="w-44 min-w-[11rem]" aria-label="Filter by category">
                   <SelectValue placeholder="All Categories" />
                 </SelectTrigger>
                 <SelectContent>

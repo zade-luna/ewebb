@@ -68,16 +68,17 @@ export default function LoginPage() {
       } else {
         router.push('/student/dashboard');
       }
-    } catch (error: any) {
-      console.error('Login error:', error);
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Invalid email or password. Please try again.';
+      console.error('Login error:', message);
 
-      // Handle specific error cases
-      if (error.message.includes('pending approval')) {
+      if (message.includes('pending approval')) {
         router.push('/auth/pending');
-      } else if (error.message.includes('rejected')) {
+      } else if (message.includes('rejected')) {
         setLoginError('Your account has been rejected. Please contact support.');
       } else {
-        setLoginError(error.message || 'Invalid email or password. Please try again.');
+        setLoginError(message);
       }
     } finally {
       setIsSubmitting(false);

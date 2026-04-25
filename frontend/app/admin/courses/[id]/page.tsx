@@ -91,7 +91,7 @@ export default function AdminCourseDetailPage({ params }: { params: Promise<{ id
     try {
       setLoading(true);
       setError('');
-      const data = await coursesAPI.getById(parseInt(id));
+      const data = await coursesAPI.getById(parseInt(id)) as any;
       setCourse({
         id: data.id,
         title: data.title,
@@ -122,7 +122,7 @@ export default function AdminCourseDetailPage({ params }: { params: Promise<{ id
 
   const fetchEnrollments = async () => {
     try {
-      const data = await enrollmentsAPI.getByCourse(parseInt(id));
+      const data = await enrollmentsAPI.getByCourse(parseInt(id)) as any;
       setStudents(data.map((e: any) => ({
         id: e.student_id,
         name: e.full_name,
